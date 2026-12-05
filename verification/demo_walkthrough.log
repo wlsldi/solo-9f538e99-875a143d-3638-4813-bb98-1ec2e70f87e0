@@ -1,0 +1,293 @@
+
+======================================================================
+步骤 0：PostgreSQL 中外键的真实初始状态（应为 NOT VALID / convalidated=f）
+             conname             | convalidated |                                  def                                   
+---------------------------------+--------------+------------------------------------------------------------------------
+ fk_release_events_release_order | f            | FOREIGN KEY (release_order_id) REFERENCES release_orders(id) NOT VALID
+(1 row)
+
+[HTTP 200] GET /api/fk/status
+{
+    "fk": {
+        "all_foreign_keys": [
+            {
+                "deferrable": false,
+                "deferred": false,
+                "definition": "FOREIGN KEY (release_order_id) REFERENCES release_orders(id) NOT VALID",
+                "is_local": true,
+                "name": "fk_release_events_release_order",
+                "schema_name": "public",
+                "table_name": "release_events",
+                "validated": false
+            }
+        ],
+        "constraint": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "FOREIGN KEY (release_order_id) REFERENCES release_orders(id) NOT VALID",
+            "is_local": true,
+            "name": "fk_release_events_release_order",
+            "schema_name": "public",
+            "table_name": "release_events",
+            "validated": false
+        },
+        "orphan_count": 4,
+        "quarantine_count": 0,
+        "release_event_total": 8,
+        "release_order_count": 3
+    },
+    "ok": true
+}
+
+======================================================================
+步骤 1a：试报【缺单事件】release_order_id=9999 —— 期望 409 foreign_key_violation
+[HTTP 409] POST /api/events/report
+{
+    "detail": {
+        "pg_error": "insert or update on table \"release_events\" violates foreign key constraint \"fk_release_events_release_order\"\nDETAIL:  Key (release_order_id)=(9999) is not present in table \"release_orders\"."
+    },
+    "error": "foreign_key_violation",
+    "message": "\u6570\u636e\u5e93\u5916\u952e\u62d2\u6536\uff1a\u627e\u4e0d\u5230\u5bf9\u5e94\u7684\u53d1\u5e03\u5355\uff0c\u4e8b\u4ef6\u672a\u5165\u5e93",
+    "ok": false
+}
+
+======================================================================
+步骤 1b：试报【正常事件】release_order_id=1 —— 期望 201 入库
+[HTTP 201] POST /api/events/report
+{
+    "event": {
+        "created_at": "2026-12-05T00:51:02.734141+00:00",
+        "event_type": "published",
+        "event_uuid": "d1b8c3a3-8785-4bb6-91e7-e894c733825c",
+        "id": 106,
+        "payload": {
+            "demo": "ok"
+        },
+        "release_order_id": 1,
+        "source": "demo-ok"
+    },
+    "ok": true
+}
+
+======================================================================
+步骤 2：值班页首屏（HTTP 200，含 4 条孤儿勾选行与外键状态徽章）
+GET /duty -> HTTP 200, 14842 bytes
+页面孤儿勾选框数量: 4
+
+======================================================================
+步骤 3：提交隔离，勾选 [101,102,103,104]，勾选故障注入（第 2 条写入隔离表报错）
+[HTTP 200] POST /api/quarantine
+{
+    "batch": {
+        "batch_id": "a3011494-b282-46aa-be0d-5677c559644b",
+        "counts": {
+            "quarantined": 3,
+            "write_failed": 1
+        },
+        "fault_injected": true,
+        "results": [
+            {
+                "detail": "\u4e8b\u4ef6 101 \u5df2\u79fb\u5165\u9694\u79bb\u8868\uff08\u6279\u6b21 a3011494\uff09",
+                "id": 101,
+                "outcome": "quarantined"
+            },
+            {
+                "detail": "\u9694\u79bb\u5199\u5165\u5931\u8d25\uff0c\u4e8b\u4ef6 102 \u7559\u5728\u539f\u8868\uff1aFAULT_INJECTION: \u6a21\u62df\u7b2c 2 \u6761 quarantine_events \u5199\u5165\u5931\u8d25\uff08\u6545\u969c\u6ce8\u5165\uff09\nCONTEXT:  PL/pgSQL function quarantine_fault_guard() line 5 at RAISE",
+                "error_type": "RaiseException",
+                "id": 102,
+                "outcome": "write_failed"
+            },
+            {
+                "detail": "\u4e8b\u4ef6 103 \u5df2\u79fb\u5165\u9694\u79bb\u8868\uff08\u6279\u6b21 a3011494\uff09",
+                "id": 103,
+                "outcome": "quarantined"
+            },
+            {
+                "detail": "\u4e8b\u4ef6 104 \u5df2\u79fb\u5165\u9694\u79bb\u8868\uff08\u6279\u6b21 a3011494\uff09",
+                "id": 104,
+                "outcome": "quarantined"
+            }
+        ],
+        "selected": 4
+    },
+    "ok": true
+}
+本批批次号: a3011494-b282-46aa-be0d-5677c559644b
+
+======================================================================
+步骤 4a：数据库侧核对 —— 隔离表实际行（期望 101/103/104）
+ id  | release_order_id |               batch_id               
+-----+------------------+--------------------------------------
+ 101 |             9001 | a3011494-b282-46aa-be0d-5677c559644b
+ 103 |             9003 | a3011494-b282-46aa-be0d-5677c559644b
+ 104 |             9004 | a3011494-b282-46aa-be0d-5677c559644b
+(3 rows)
+
+
+======================================================================
+步骤 4b：数据库侧核对 —— 原表仍为孤儿的事件（期望只剩 102）
+ id  | release_order_id 
+-----+------------------
+ 102 |             9002
+(1 row)
+
+
+======================================================================
+步骤 4c：网页 /api/state 汇总计数
+[HTTP 200] GET /api/state
+fk: {"all_foreign_keys": [{"deferrable": false, "deferred": false, "definition": "FOREIGN KEY (release_order_id) REFERENCES release_orders(id) NOT VALID", "is_local": true, "name": "fk_release_events_release_order", "schema_name": "public", "table_name": "release_events", "validated": false}], "constraint": {"deferrable": false, "deferred": false, "definition": "FOREIGN KEY (release_order_id) REFERENCES release_orders(id) NOT VALID", "is_local": true, "name": "fk_release_events_release_order", "schema_name": "public", "table_name": "release_events", "validated": false}, "orphan_count": 1, "quarantine_count": 3, "release_event_total": 6, "release_order_count": 3}
+quarantine: [104, 103, 101]
+orphans: [102]
+logs: [(104, 'moved'), (103, 'moved'), (102, 'write_failed'), (101, 'moved')]
+
+======================================================================
+步骤 5：为失败留在原表的事件 102 补录发布单（显式 ID=9002）
+[HTTP 201] POST /api/orders
+{
+    "ok": true,
+    "order": {
+        "created_at": "2026-12-05T00:51:03.012334+00:00",
+        "id": 9002,
+        "order_code": "REL-2026-9002",
+        "title": "\u503c\u73ed\u8865\u5f55\u53d1\u5e03\u5355 B"
+    }
+}
+
+======================================================================
+步骤 6：重试同一批 [101,102,103,104]（不注入故障）—— 期望：101/103/104 已在隔离表跳过，102 已补单留在原表，无新隔离
+[HTTP 200] POST /api/quarantine
+{
+    "batch": {
+        "batch_id": "757bd123-f617-46b3-b855-7e504bc6494b",
+        "counts": {
+            "already_quarantined": 3,
+            "order_resolved": 1
+        },
+        "fault_injected": false,
+        "results": [
+            {
+                "detail": "\u4e8b\u4ef6 101 \u5df2\u4e0d\u5728\u539f\u8868\u3001\u4e14\u5df2\u5728\u9694\u79bb\u8868\uff08\u9694\u79bb\u6279\u6b21 a3011494-b282-46aa-be0d-5677c559644b\uff09\uff0c\u8df3\u8fc7\uff0c\u4e0d\u91cd\u590d\u9694\u79bb",
+                "id": 101,
+                "outcome": "already_quarantined"
+            },
+            {
+                "detail": "\u63d0\u4ea4\u65f6\u91cd\u65b0\u6838\u5bf9\uff1a\u53d1\u5e03\u5355 9002 \u5df2\u8865\u5f55\u5b58\u5728\uff0c\u4e8b\u4ef6\u7559\u5728\u539f\u8868",
+                "id": 102,
+                "outcome": "order_resolved"
+            },
+            {
+                "detail": "\u4e8b\u4ef6 103 \u5df2\u4e0d\u5728\u539f\u8868\u3001\u4e14\u5df2\u5728\u9694\u79bb\u8868\uff08\u9694\u79bb\u6279\u6b21 a3011494-b282-46aa-be0d-5677c559644b\uff09\uff0c\u8df3\u8fc7\uff0c\u4e0d\u91cd\u590d\u9694\u79bb",
+                "id": 103,
+                "outcome": "already_quarantined"
+            },
+            {
+                "detail": "\u4e8b\u4ef6 104 \u5df2\u4e0d\u5728\u539f\u8868\u3001\u4e14\u5df2\u5728\u9694\u79bb\u8868\uff08\u9694\u79bb\u6279\u6b21 a3011494-b282-46aa-be0d-5677c559644b\uff09\uff0c\u8df3\u8fc7\uff0c\u4e0d\u91cd\u590d\u9694\u79bb",
+                "id": 104,
+                "outcome": "already_quarantined"
+            }
+        ],
+        "selected": 4
+    },
+    "ok": true
+}
+
+======================================================================
+步骤 7：再次核对隔离表（仍为 101/103/104，重试没有重复隔离）与原表孤儿（0）
+ id  
+-----
+ 101
+ 103
+ 104
+(3 rows)
+
+ orphan_in_original 
+--------------------
+                  0
+(1 row)
+
+
+======================================================================
+步骤 8（扩展）：补齐隔离中 101/103/104 引用的发布单 9001/9003/9004
+[HTTP 201] POST /api/orders
+补单结果: True REL-2026-9001
+[HTTP 201] POST /api/orders
+补单结果: True REL-2026-9003
+[HTTP 201] POST /api/orders
+补单结果: True REL-2026-9004
+
+======================================================================
+步骤 9（扩展）：将故障批次 a3011494-b282-46aa-be0d-5677c559644b 的剩余事件整批退回原表（外键此时已满足）
+[HTTP 200] POST /api/quarantine/batches/a3011494-b282-46aa-be0d-5677c559644b/return
+{
+    "batch": {
+        "batch_id": "a3011494-b282-46aa-be0d-5677c559644b",
+        "counts": {
+            "returned": 3
+        },
+        "results": [
+            {
+                "detail": "\u4e8b\u4ef6 101 \u5df2\u9000\u56de\u539f\u8868",
+                "id": 101,
+                "outcome": "returned"
+            },
+            {
+                "detail": "\u4e8b\u4ef6 103 \u5df2\u9000\u56de\u539f\u8868",
+                "id": 103,
+                "outcome": "returned"
+            },
+            {
+                "detail": "\u4e8b\u4ef6 104 \u5df2\u9000\u56de\u539f\u8868",
+                "id": 104,
+                "outcome": "returned"
+            }
+        ]
+    },
+    "ok": true
+}
+
+======================================================================
+步骤 10：原表无孤儿，在网页发起外键验证 VALIDATE CONSTRAINT
+[HTTP 200] POST /api/fk/validate
+{
+    "fk": {
+        "all_foreign_keys": [
+            {
+                "deferrable": false,
+                "deferred": false,
+                "definition": "FOREIGN KEY (release_order_id) REFERENCES release_orders(id)",
+                "is_local": true,
+                "name": "fk_release_events_release_order",
+                "schema_name": "public",
+                "table_name": "release_events",
+                "validated": true
+            }
+        ],
+        "constraint": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "FOREIGN KEY (release_order_id) REFERENCES release_orders(id)",
+            "is_local": true,
+            "name": "fk_release_events_release_order",
+            "schema_name": "public",
+            "table_name": "release_events",
+            "validated": true
+        },
+        "orphan_count": 0,
+        "quarantine_count": 0,
+        "release_event_total": 9,
+        "release_order_count": 7
+    },
+    "message": "\u5916\u952e\u9a8c\u8bc1\u5b8c\u6210\uff0cPostgreSQL \u5df2\u66f4\u65b0\u9a8c\u8bc1\u72b6\u6001",
+    "ok": true
+}
+
+======================================================================
+步骤 11：PostgreSQL 实际验证状态（convalidated 应为 t）
+             conname             | convalidated |                             def                              
+---------------------------------+--------------+--------------------------------------------------------------
+ fk_release_events_release_order | t            | FOREIGN KEY (release_order_id) REFERENCES release_orders(id)
+(1 row)
+
+
+======================================================================
+走查完成。

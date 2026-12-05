@@ -1,0 +1,54 @@
+== 目标服务: http://127.0.0.1:8000 ==
+  PASS  healthz 200
+  PASS  GET /api/fk/status 200
+  PASS  存在 fk_release_events_release_order
+  PASS  初始 convalidated=false（NOT VALID，旧孤儿保留）
+  PASS  约束定义含 NOT VALID
+  PASS  初始孤儿数=4
+  PASS  初始隔离数=0
+  PASS  缺单事件上报返回 409
+  PASS  错误码 foreign_key_violation
+  PASS  PG 错误信息提到外键
+  PASS  正常事件上报 201
+  PASS  正常事件返回 id
+  PASS  按 order_code 上报 201
+  PASS  孤儿事件恰为 101..104
+  PASS  故障批次请求返回 200（逐条结果）
+  PASS  批次号存在
+  PASS  101 已隔离
+  PASS  102 第2条写入失败
+  PASS  102 失败原因是故障注入触发器
+  PASS  103 已隔离（故障未波及后续）
+  PASS  104 已隔离
+  PASS  批次计数 quarantined=3 / write_failed=1
+  PASS  隔离表实际为 [101,103,104]
+  PASS  原表剩余孤儿仅 102（失败事件留在原表）
+  PASS  补录发布单 9002 返回 201
+  PASS  重试请求 200
+  PASS  重试：101 已在隔离表->跳过
+  PASS  重试：102 发布单已补齐->留在原表
+  PASS  重试：103 已在隔离表->跳过
+  PASS  重试：104 已在隔离表->跳过
+  PASS  重试没有新隔离（quarantined=0）
+  PASS  重试后隔离表仍为 [101,103,104]（不重复隔离）
+  PASS  重试后原表孤儿清零（102 已补单）
+  PASS  整批退回请求 200（逐条结果）
+  PASS  缺单的 101/103/104 退回均被外键拒绝并留在隔离表
+  PASS  退回被拒的 PG 原因确为 foreign key 约束
+  PASS  退回被拒后隔离表仍是 [101,103,104]
+  PASS  补录发布单 9001 201
+  PASS  补录发布单 9003 201
+  PASS  补录发布单 9004 201
+  PASS  补齐后整批退回请求 200
+  PASS  101/103/104 全部成功退回原表
+  PASS  隔离表已清空
+  PASS  退回的 101/103/104 回到原表最近事件中
+  PASS  原表孤儿仍为 0
+  PASS  VALIDATE 请求 200
+  PASS  验证后 convalidated=true
+  PASS  GET /api/fk/status 显示 convalidated=true（PG 实际状态）
+  PASS  最终重试四条均 order_resolved（留在原表）
+  PASS  最终隔离表仍为空
+
+== 结果: 50 通过, 0 失败 ==
+全部验收断言通过 ✅

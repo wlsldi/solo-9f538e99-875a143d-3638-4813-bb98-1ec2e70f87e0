@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>发布事件外键 · 值班处置台</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div>
+    <h1>发布事件外键 · 值班处置台</h1>
+    <p class="sub">PostgreSQL 外键守护 <code>release_events</code> ｜ 旧孤儿事件补单或隔离 ｜ 批次失败可重试、可整批退回</p>
+  </div>
+  <div id="fk-badge" class="badge {% if state.fk.constraint and state.fk.constraint.validated %}ok{% elif state.fk.constraint %}warn{% else %}bad{% endif %}">
+    {% if state.fk.constraint %}
+      外键：{{ '已验证 (convalidated=true)' if state.fk.constraint.validated else '已生效·未完成全量验证 (NOT VALID)' }}
+    {% else %}
+      外键缺失
+    {% endif %}
+  </div>
+</header>
+
+<main class="container">
+
+  <div id="action-result" class="result-panel hidden" role="status" aria-live="polite"></div>
+
+  <!-- 1. 外键真实状态 -->
+  <section class="card" id="fk-card">
+    <div class="card-head">
+      <h2>① 外键与数据库验证状态</h2>
+      <button class="btn btn-primary" id="btn-validate-fk" type="button">在网页发起验证（VALIDATE CONSTRAINT）</button>
+    </div>
+    <div class="grid-4">
+      <div class="metric"><span class="metric-num">{{ state.fk.release_event_total }}</span><span class="metric-label">原表事件总数</span></div>
+      <div class="metric {% if state.fk.orphan_count %}metric-danger{% endif %}">
+        <span class="metric-num">{{ state.fk.orphan_count }}</span><span class="metric-label">原表孤儿事件</span></div>
+      <div class="metric"><span class="metric-num">{{ state.fk.quarantine_count }}</span><span class="metric-label">隔离表事件</span></div>
+      <div class="metric"><span class="metric-num">{{ state.fk.release_order_count }}</span><span class="metric-label">发布单</span></div>
+    </div>
+    {% if state.fk.constraint %}
+    <table class="kv">
+      <tr><th>约束名</th><td><code>{{ state.fk.constraint.name }}</code></td>
+          <th>convalidated（PG 实际状态）</th>
+          <td><strong class="{{ 'text-ok' if state.fk.constraint.validated else 'text-warn' }}">{{ state.fk.constraint.validated }}</strong>
+              （{{ 'PostgreSQL 已完成全量校验' if state.fk.constraint.validated else 'NOT VALID：新写入已受限，存量行尚未全量校验' }}）</td></tr>
+      <tr><th>所在表</th><td>{{ state.fk.constraint.schema_name }}.{{ state.fk.constraint.table_name }}</td>
+          <th>可延迟</th><td>{{ state.fk.constraint.deferrable }}</td></tr>
+      <tr><th>约束定义</th><td colspan="3"><code class="def">{{ state.fk.constraint.definition }}</code></td></tr>
+    </table>
+    <p class="hint">说明：外键以 <code>NOT VALID</code> 建立后，新事件引用不存在的发布单会被数据库<strong>立即拒收</strong>；
+      旧孤儿仍可查询。原表孤儿清零后点击上方按钮，PostgreSQL 扫描全表并把 <code>convalidated</code> 置为 <code>true</code>；
+      若仍有孤儿，验证会失败并返回 PG 原始错误。</p>
+    {% else %}
+    <p class="alert alert-error">未在 <code>pg_constraint</code> 中发现 <code>{{ 'fk_release_events_release_order' }}</code>，请先执行 <code>db/init/03_fk_not_valid.sql</code>。</p>
+    {% endif %}
+  </section>
+
+  <div class="grid-2">
+    <!-- 2. 补录发布单 -->
+    <section class="card">
+      <div class="card-head"><h2>② 补录发布单</h2></div>
+      <form id="order-form" class="form-stack">
+        <label>发布单 ID（可选）
+          <input name="id" id="order-id" type="number" min="1" placeholder="例如 9002；填孤儿引用的缺失 ID 即可接续">
+        </label>
+        <label>发布单号 *
+          <input name="order_code" id="order-code" required placeholder="REL-2026-9002">
+        </label>
+        <label>标题
+          <input name="title" id="order-title" placeholder="例如：旧系统遗留发布单补录">
+        </label>
+        <div><button class="btn btn-primary" type="submit">补录发布单</button></div>
+      </form>
+      <h3 class="table-title">已有发布单（{{ state.orders|length }}）</h3>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>ID</th><th>单号</th><th>标题</th><th>关联事件</th><th>创建时间</th></tr></thead>
+          <tbody id="orders-tbody">
+          {% for o in state.orders %}
+            <tr>
+              <td>{{ o.id }}</td><td><code>{{ o.order_code }}</code></td><td>{{ o.title }}</td>
+              <td>{{ o.event_count }}</td><td class="nowrap">{{ o.created_at|dt }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 3. 事件上报测试 -->
+    <section class="card">
+      <div class="card-head"><h2>③ 事件上报入口（验证外键拒收）</h2></div>
+      <form id="report-form" class="form-stack">
+        <div class="form-row">
+          <label>release_order_id
+            <input name="release_order_id" id="report-order-id" type="number" placeholder="如 9999（缺单）">
+          </label>
+          <label>或 order_code
+            <input name="order_code" id="report-order-code" placeholder="REL-2026-0001">
+          </label>
+        </div>
+        <label>event_type
+          <input name="event_type" id="report-type" value="published">
+        </label>
+        <label>payload（JSON，可选）
+          <textarea name="payload" id="report-payload" rows="2" placeholder='{"note":"值班试报"}'></textarea>
+        </label>
+        <div><button class="btn btn-primary" type="submit">上报事件</button></div>
+      </form>
+      <p class="hint">试报缺单事件（如 ID <code>9999</code>）应收到 <code>409 foreign_key_violation</code>，事件不入库；
+        引用有效发布单（如 <code>1</code> 或 <code>REL-2026-0001</code>）应 <code>201</code> 正常入库。</p>
+    </section>
+  </div>
+
+  <!-- 4. 孤儿事件勾选隔离 -->
+  <section class="card" id="orphan-card">
+    <div class="card-head">
+      <h2>④ 原表中的旧孤儿事件（勾选后隔离）</h2>
+      <span class="pill pill-danger">{{ state.orphan_events|length }} 条孤儿</span>
+    </div>
+    <form id="quarantine-form">
+      <div class="toolbar">
+        <label class="check-all"><input type="checkbox" id="select-all"> 全选</label>
+        <button class="btn btn-primary" type="submit" data-fault="0">隔离选中事件</button>
+        <button class="btn btn-fault" type="submit" data-fault="1">隔离选中 · 注入“第 2 条写入失败”</button>
+        <span class="hint inline">提交时逐条重新核对：已补单的事件自动留在原表；已隔离的事件跳过，重试不重复隔离。</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead>
+            <tr><th style="width:36px"></th><th>事件 ID</th><th>event_uuid</th><th>缺失的发布单 ID</th>
+                <th>类型</th><th>来源</th><th>原上报时间</th><th>操作</th></tr>
+          </thead>
+          <tbody id="orphans-tbody">
+          {% for e in state.orphan_events %}
+            <tr class="row-danger">
+              <td><input type="checkbox" class="orphan-check" name="orphan_ids" value="{{ e.id }}"></td>
+              <td><strong>{{ e.id }}</strong></td>
+              <td class="mono small">{{ e.event_uuid }}</td>
+              <td><span class="tag tag-missing">{{ e.release_order_id }}</span></td>
+              <td>{{ e.event_type }}</td>
+              <td>{{ e.source }}</td>
+              <td class="nowrap">{{ e.created_at|dt }}</td>
+              <td><button type="button" class="btn btn-link btn-fill" data-fill-order-id="{{ e.release_order_id }}">补录此单</button></td>
+            </tr>
+          {% else %}
+            <tr><td colspan="8" class="empty">原表已没有孤儿事件 —— 可以去 ① 发起外键验证。</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </form>
+  </section>
+
+  <div class="grid-2">
+    <!-- 5. 隔离表 -->
+    <section class="card">
+      <div class="card-head">
+        <h2>⑤ 隔离表实际事件</h2>
+        <span class="pill pill-warn">{{ state.quarantine_events|length }} 条</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>事件 ID</th><th>引用发布单</th><th>类型</th><th>隔离批次</th><th>隔离时间</th><th>操作</th></tr></thead>
+          <tbody id="quarantine-tbody">
+          {% for q in state.quarantine_events %}
+            <tr>
+              <td><strong>{{ q.id }}</strong></td>
+              <td>{% if q.release_order_id %}{{ q.release_order_id }}{% else %}—{% endif %}</td>
+              <td>{{ q.event_type }}</td>
+              <td class="mono small" title="{{ q.batch_id }}">{{ q.batch_id[:8] }}{% if q.batch_fault_injected %} <span class="tag tag-fault">故障批</span>{% endif %}</td>
+              <td class="nowrap">{{ q.quarantined_at|dt }}</td>
+              <td><button type="button" class="btn btn-link btn-return-event" data-id="{{ q.id }}">退回原表</button></td>
+            </tr>
+          {% else %}
+            <tr><td colspan="6" class="empty">隔离表为空。</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 6. 原表最近事件 -->
+    <section class="card">
+      <div class="card-head"><h2>⑥ 原表最近事件（仍在接收上报）</h2></div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>ID</th><th>发布单</th><th>单号</th><th>类型</th><th>来源</th><th>时间</th><th>状态</th></tr></thead>
+          <tbody id="events-tbody">
+          {% for e in state.recent_events %}
+            <tr>
+              <td>{{ e.id }}</td>
+              <td>{{ e.release_order_id if e.release_order_id is not none else '—' }}</td>
+              <td class="mono small">{{ e.order_code or '（缺失）' }}</td>
+              <td>{{ e.event_type }}</td>
+              <td>{{ e.source }}</td>
+              <td class="nowrap">{{ e.created_at|dt }}</td>
+              <td>{% if e.order_code %}<span class="tag tag-ok">正常</span>{% else %}<span class="tag tag-missing">孤儿</span>{% endif %}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- 7. 批次与日志 -->
+  <section class="card">
+    <div class="card-head"><h2>⑦ 隔离批次与操作记录（实际落库结果）</h2></div>
+    <h3 class="table-title">批次（本批已隔离事件可保留，也可整批退回原表）</h3>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>批次 ID</th><th>创建时间</th><th>操作人</th><th>勾选数</th><th>成功隔离</th><th>写入失败</th><th>仍在隔离表</th><th>故障注入</th><th>操作</th></tr></thead>
+        <tbody id="batches-tbody">
+        {% for b in state.batches %}
+          <tr>
+            <td class="mono small" title="{{ b.id }}">{{ b.id[:8] }}</td>
+            <td class="nowrap">{{ b.created_at|dt }}</td>
+            <td>{{ b.requested_by }}</td>
+            <td>{{ b.selected_count }}</td>
+            <td class="text-ok">{{ b.moved_count }}</td>
+            <td class="{{ 'text-danger' if b.failed_count else '' }}">{{ b.failed_count }}</td>
+            <td>{{ b.remaining_in_quarantine }}</td>
+            <td>{% if b.fault_injected %}<span class="tag tag-fault">是</span>{% else %}否{% endif %}</td>
+            <td>
+              {% if b.remaining_in_quarantine > 0 %}
+              <button type="button" class="btn btn-link btn-return-batch" data-batch="{{ b.id }}">将本批剩余事件退回原表</button>
+              {% else %}<span class="hint">本批已全部不在隔离表</span>{% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="9" class="empty">还没有隔离批次。</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <h3 class="table-title">逐条操作日志</h3>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>#</th><th>时间</th><th>批次</th><th>事件</th><th>动作</th><th>结果</th><th>详情</th></tr></thead>
+        <tbody id="logs-tbody">
+        {% for l in state.logs %}
+          <tr>
+            <td>{{ l.id }}</td>
+            <td class="nowrap">{{ l.created_at|dt }}</td>
+            <td class="mono small">{{ l.batch_id[:8] if l.batch_id else '—' }}</td>
+            <td>{{ l.event_id }}</td>
+            <td>{{ '隔离' if l.action == 'quarantine' else '退回' }}</td>
+            <td><span class="tag tag-{{ 'ok' if l.outcome in ('moved','returned') else ('fault' if 'failed' in l.outcome or 'blocked' in l.outcome else 'muted') }}">{{ l.outcome }}</span></td>
+            <td class="detail-cell">{{ l.detail }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="7" class="empty">暂无日志。</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <p>后端 API：<code>GET /api/state</code> ｜ <code>POST /api/orders</code> ｜ <code>POST /api/events/report</code>
+      ｜ <code>POST /api/quarantine</code> ｜ <code>POST /api/quarantine/batches/&lt;id&gt;/return</code>
+      ｜ <code>POST /api/fk/validate</code> ｜ <code>GET /api/fk/status</code></p>
+  </footer>
+</main>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
