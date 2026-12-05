@@ -4,6 +4,7 @@
 请求结束时由 Flask teardown 归还连接池。
 """
 
+import contextlib
 import json
 import uuid as uuid_lib
 
@@ -54,3 +55,34 @@ def close_conn(_exc=None):
 
 def dict_cursor(conn):
     return conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+
+
+@contextlib.contextmanager
+def transaction(conn, isolation_level=None):
+    """显式事务上下文：正常退出 commit，任何异常 rollback，绝不留下脏事务。
+
+    用法::
+
+        with transaction(conn, ISOLATION_LEVEL_REPEATABLE_READ) as cur:
+            cur.execute(...)
+
+    - 进入前先 rollback，清掉连接上可能残留的 aborted transaction；
+    - 隔离级别在事务块开启前设置，退出后恢复默认，避免污染连接池中的复用连接；
+    - psycopg2 的 set_isolation_level 会在非默认级别下隐式 commit，
+      因此必须在 rollback 之后、新事务开始之前调用，绝不能在失败事务里调用。
+    """
+    conn.rollback()
+    previous = conn.isolation_level
+    if isolation_level is not None:
+        conn.set_isolation_level(isolation_level)
+    try:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            yield cur
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        # 此时事务已结束（commit 或 rollback），恢复级别不会触发隐式提交
+        if isolation_level is not None:
+            conn.set_isolation_level(previous)

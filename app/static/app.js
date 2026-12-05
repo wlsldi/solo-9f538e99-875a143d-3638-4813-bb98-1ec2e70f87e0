@@ -181,6 +181,72 @@
     });
   }
 
+  // ---- JSONL 补交文件整批导入 --------------------------------------------
+  const importForm = document.getElementById("import-form");
+  if (importForm) {
+    importForm.addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      const fileInput = document.getElementById("import-file");
+      const resultBox = document.getElementById("import-result");
+      const btn = document.getElementById("btn-import");
+      if (!fileInput.files || !fileInput.files.length) {
+        resultBox.className = "result-panel warn";
+        resultBox.innerHTML = "<h3>请先选择 .jsonl 补交文件</h3>";
+        return;
+      }
+      const form = new FormData();
+      form.append("file", fileInput.files[0]);
+      form.append("operator", document.getElementById("import-operator").value || "duty-page");
+      lockButton(btn, true, "导入中…");
+      let resp, data = null;
+      try {
+        resp = await fetch("/api/imports/jsonl", { method: "POST", body: form });
+        try { data = await resp.json(); } catch (_) { /* 非 JSON */ }
+      } catch (e) {
+        lockButton(btn, false);
+        resultBox.className = "result-panel err";
+        resultBox.innerHTML = "<h3>导入请求失败</h3><pre>" + escapeHtml(e.message) + "</pre>";
+        return;
+      }
+      lockButton(btn, false);
+      if (resp.ok && data && data.ok) {
+        const r = data.import;
+        resultBox.className = "result-panel ok";
+        resultBox.innerHTML =
+          "<h3>整批导入成功（单事务提交）：新增发布单 " + escapeHtml(r.orders_created) +
+          " 张、新增事件 " + escapeHtml(r.events_created) + " 条</h3>" +
+          '<table class="result-table"><tbody>' +
+          "<tr><th>文件</th><td>" + escapeHtml(r.filename) + "</td></tr>" +
+          "<tr><th>有效记录行</th><td>" + escapeHtml(r.lines_total) + "</td></tr>" +
+          "<tr><th>实际新增发布单</th><td><strong>" + escapeHtml(r.orders_created) + "</strong>" +
+          "（沿用已有单 " + escapeHtml(r.orders_reused) + " 张）</td></tr>" +
+          "<tr><th>实际新增事件</th><td><strong>" + escapeHtml(r.events_created) + "</strong></td></tr>" +
+          "<tr><th>新增发布单 ID</th><td class='mono small'>" +
+          escapeHtml((r.created_order_ids || []).join(", ") || "—") + "</td></tr>" +
+          "<tr><th>沿用发布单 ID</th><td class='mono small'>" +
+          escapeHtml((r.reused_order_ids || []).join(", ") || "—") + "</td></tr>" +
+          "</tbody></table>" +
+          "<p class='hint'>页面即将刷新为数据库真实状态。</p>";
+        scheduleReload(2600);
+      } else {
+        const errs = (data && data.errors) || [];
+        const rows = errs.map(function (e) {
+          return "<tr><td>" + escapeHtml(e.line) + "</td><td><span class='tag tag-fault'>" +
+            escapeHtml(e.code) + "</span></td><td class='detail-cell'>" +
+            escapeHtml(e.message) + "</td></tr>";
+        }).join("");
+        resultBox.className = "result-panel err";
+        resultBox.innerHTML =
+          "<h3>导入被拒收（HTTP " + resp.status + "）：" +
+          (data && data.message ? escapeHtml(data.message) : "整批未入库") + "</h3>" +
+          (rows ? ('<table class="result-table"><thead><tr><th>行号</th><th>错误码</th><th>说明</th></tr></thead><tbody>' +
+            rows + "</tbody></table>") : "<pre>" + escapeHtml(JSON.stringify(data, null, 2)) + "</pre>") +
+          "<p class='hint'>整批回滚，数据库内容未发生任何变化；修正文件后可重新上传。</p>";
+      }
+      resultBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
+
   // ---- 退回（事件 / 整批），事件委托 -------------------------------------
   document.addEventListener("click", async function (ev) {
     const fillBtn = ev.target.closest(".btn-fill-order");

@@ -1,0 +1,79 @@
+== 目标服务: http://127.0.0.1:8000 ==
+  PASS  healthz 200
+  PASS  值班页含 JSONL 上传表单
+  基线库内计数: {'orders': 3, 'events': 8, 'import_events': 0}
+  PASS  基线：3 张发布单 / 8 条事件
+  PASS  A 乱序导入返回 200
+  PASS  A 实际新增发布单=2
+  PASS  A 实际新增事件=4
+  PASS  A 沿用发布单=0
+  PASS  A 有效记录行=6
+  PASS  A 库内发布单 3->5
+  PASS  A 库内事件 8->12
+  PASS  A 4 条事件 source=jsonl-import
+  PASS  A 事件确实挂在正确发布单上
+  PASS  A 乱序事件 7001 已落库
+  PASS  A identity 序列已推进（自动分配不撞 7002）
+  PASS  B 沿用导入返回 200
+  PASS  B 新增发布单=0（文件中的发布单记录全部沿用）
+  PASS  B orders_reused=1（仅统计文件里的发布单记录；事件按单号引用库内单不计入）
+  PASS  B 新增事件=2
+  PASS  B 原发布单标题未被覆盖
+  PASS  B 发布单数不变
+  PASS  B 事件 12->14
+  PASS  C1 撞 ID 返回 422
+  PASS  C1 错误码 order_id_taken 且标行号 1
+  PASS  C1 整批未入库（计数不变）
+  PASS  C2 撞单号返回 422
+  PASS  C2 错误码 order_code_taken 且标行号 1
+  PASS  C2 整批未入库（7777 不存在）
+  PASS  C3 文件内冲突返回 422
+  PASS  C3 同时报 duplicate_id_conflict 与 duplicate_code_conflict
+  PASS  C3 冲突行号被标出（2 与 4）
+  PASS  C3 整批未入库（7801/7802/7803 均不存在）
+  PASS  D1 缺单返回 422
+  PASS  D1 错误码 order_not_found 且标行号 1
+  PASS  D1 整批未入库（计数不变，7003 也未插入）
+  PASS  D2 单号缺单返回 422
+  PASS  D2 标行号 1
+  PASS  D3 坏文件返回 422
+  PASS  D3 首先标出第 2 行 JSON 语法错误（解析失败即快速失败，行号准确）
+  PASS  D3 整批未入库（7901 不存在、无新事件）
+  PASS  D4 未知记录类型返回 422 并标行号 2
+  PASS  D4 整批未入库（7901 不存在）
+  PASS  D5 非法事件 ID 返回 422
+  PASS  D5 第 1、2 行均标 bad_order_id（不静默退回单号）
+  PASS  D5 整批未入库（计数不变）
+  PASS  D6 事件 ID/单号矛盾返回 422
+  PASS  D6 标 order_ref_conflict 且行号为 2
+  PASS  D6 整批未入库（7950 不存在、计数不变）
+  PASS  E1 值班员补单 201
+  PASS  E1 交错导入沿用值班员补的单 200
+  PASS  E1 新增发布单=0 / 沿用=1 / 事件=1
+  PASS  E2 值班员补 7102 201
+  PASS  E2 导入撞值班员的单 -> 422
+  PASS  E2 撞单错误标出且单号未被改动
+  PASS  E3 导入事务已拿到发布单表锁并暂停
+  PASS  E3 导入持锁期间值班员补单被阻塞（3 秒内未返回）
+  PASS  E3 导入成功提交 200（2 行：1 单 1 事件）
+  PASS  E3 锁释放后值班员补单因 ID 已占用被 409 拒绝
+  PASS  E3 库内 7201 是导入版本（值班员版本未写入）
+  PASS  E3 导入事件已落库且外键有效
+  PASS  E4 值班员补 7301 201
+  PASS  E4 导入撞值班员单号 -> 422 整批拒收
+  PASS  E4 值班员单号保持不变
+  PASS  F 无任何 source=jsonl-import 的孤儿事件
+  PASS  F 被拒收的 ID 全部不存在（7777/7801/7802/7803/7003/7901/8999）
+  PASS  F 最终计数自洽（共 9 张发布单）
+  PASS  G 上报入口缺单仍 409
+  PASS  G 被拒事件未入库
+  PASS  G 正常上报仍 201
+  PASS  G 普通 SQL 缺单写入被 PG 外键拒绝（退出码非 0）
+  PASS  G 被 SQL 拒绝的行不存在
+  PASS  H 空文件 400
+  PASS  H 缺 order_code 422 标行号
+  PASS  H 超 10MiB 文件被拒收（413 或连接被服务器关闭）
+  PASS  H 超大文件未产生事件
+
+== 结果: 74 通过, 0 失败 ==
+JSONL 导入全部验收断言通过 ✅

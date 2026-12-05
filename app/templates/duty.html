@@ -258,9 +258,40 @@
     </div>
   </section>
 
+  <!-- 8. JSONL 补交文件批量导入 -->
+  <section class="card" id="import-card">
+    <div class="card-head">
+      <h2>⑧ 发布流水线补交文件导入（JSON Lines，整批原子）</h2>
+      <span class="pill pill-warn">事件可先于发布单 · 撞单整批拒收</span>
+    </div>
+    <form id="import-form" class="form-stack">
+      <div class="form-row">
+        <label>补交文件（.jsonl，每行一个 JSON 对象，≤ 10 MiB）
+          <input type="file" id="import-file" name="file" accept=".jsonl,.txt,application/json,application/x-ndjson" required>
+        </label>
+        <label>操作人
+          <input type="text" id="import-operator" name="operator" placeholder="duty-page">
+        </label>
+      </div>
+      <div>
+        <button class="btn btn-primary" type="submit" id="btn-import">上传并整批导入</button>
+      </div>
+      <p class="hint">
+        每行一个 JSON 对象，两种记录可混排、事件可排在发布单之前：<br>
+        发布单：<code>{"type":"order","id":9001,"order_code":"REL-2026-9001","title":"..."}</code><br>
+        事件：&nbsp;<code>{"type":"event","release_order_id":9001,"event_type":"published","payload":{"k":"v"}}</code>
+        （事件也可用 <code>order_code</code> 引用；<code>event_type</code> 默认 <code>publish</code>，<code>payload</code> 默认 <code>{}</code>）<br>
+        已存在的发布单只有 <strong>ID 与单号都相同</strong>才沿用；任一冲突、或读完整份文件仍有事件缺单，
+        都会标出错误行号且<strong>整批不入库</strong>。
+      </p>
+    </form>
+    <div id="import-result" class="hidden" role="status" aria-live="polite"></div>
+  </section>
+
   <footer class="footer">
     <p>后端 API：<code>GET /api/state</code> ｜ <code>POST /api/orders</code> ｜ <code>POST /api/events/report</code>
       ｜ <code>POST /api/quarantine</code> ｜ <code>POST /api/quarantine/batches/&lt;id&gt;/return</code>
+      ｜ <code>POST /api/imports/jsonl</code>
       ｜ <code>POST /api/fk/validate</code> ｜ <code>GET /api/fk/status</code></p>
   </footer>
 </main>

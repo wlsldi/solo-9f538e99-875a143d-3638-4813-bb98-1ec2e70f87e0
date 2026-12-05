@@ -12,5 +12,7 @@ class Config:
     HOST = os.environ.get("WEB_HOST", "0.0.0.0")
     PORT = int(os.environ.get("WEB_PORT", "8000"))
     JSON_ENSURE_ASCII = False
+    # 补交 JSONL 文件上传上限（与 services.JSONL_MAX_BYTES 保持一致）
+    MAX_CONTENT_LENGTH = 10 * 1024 * 1024
     # 演示/值班场景不需要密钥会话；如接入真实登录请替换为环境变量
     SECRET_KEY = os.environ.get("SECRET_KEY", "gsb-duty-page-dev-secret")

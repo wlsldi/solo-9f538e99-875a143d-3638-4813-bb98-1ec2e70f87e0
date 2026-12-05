@@ -1,0 +1,155 @@
+
+======================================================================
+0. 初始库内状态（种子：3 张发布单 / 8 条事件 / 4 条旧孤儿 / 外键 NOT VALID）
+orders=3
+events=8
+orphans=4
+
+======================================================================
+1. 乱序导入：3 条事件先于 2 张发布单，其中 1 条事件引用库内已有的单 id=2
+[HTTP 200] POST /api/imports/jsonl  (/tmp/tmp.Rw2waPrDT3/good.jsonl)
+{
+    "import": {
+        "created_order_ids": [
+            6001,
+            6002
+        ],
+        "events_created": 4,
+        "filename": "good.jsonl",
+        "lines_total": 6,
+        "operator": "walkthrough",
+        "orders_created": 2,
+        "orders_reused": 0,
+        "reused_order_ids": []
+    },
+    "ok": true
+}
+-- psql 核对：新增 2 单 4 事件，事件全部挂到有效发布单 --
+6001 REL-2026-6001 补交单 A
+6002 REL-2026-6002 补交单 B
+import_events=4
+import_orphans=0
+
+======================================================================
+2. 幂等沿用：同 ID+同单号的已存在单沿用（标题不被覆盖），事件照常入库
+[HTTP 200] POST /api/imports/jsonl  (/tmp/tmp.Rw2waPrDT3/reuse.jsonl)
+{
+    "import": {
+        "created_order_ids": [],
+        "events_created": 1,
+        "filename": "reuse.jsonl",
+        "lines_total": 2,
+        "operator": "walkthrough",
+        "orders_created": 0,
+        "orders_reused": 1,
+        "reused_order_ids": [
+            6001
+        ]
+    },
+    "ok": true
+}
+6001 标题仍为: 补交单 A
+
+======================================================================
+3a. 撞单拒收：同 ID 不同单号（第 1 行）+ 事件缺单（第 2 行），整批回滚
+[HTTP 422] POST /api/imports/jsonl  (/tmp/tmp.Rw2waPrDT3/bad1.jsonl)
+{
+    "error": "jsonl_import_rejected",
+    "errors": [
+        {
+            "code": "order_id_taken",
+            "line": 1,
+            "message": "发布单 ID 6001 已被库内单号 'REL-2026-6001' 占用，本文件单号 'REL-CONFLICT-CODE' 不同，不能沿用，整批拒收"
+        },
+        {
+            "code": "order_not_found",
+            "line": 2,
+            "message": "事件引用的发布单 ID 6666 在文件与库内均不存在"
+        }
+    ],
+    "message": "导入被拒收：2 处错误，整批未入库",
+    "ok": false
+}
+psql 核对：事件数 before=13 after=13（应相等），冲突单号不存在：
+conflict_code_rows=0
+
+======================================================================
+3b. 撞单号拒收：新 ID 复用已有单号
+[HTTP 422] POST /api/imports/jsonl  (/tmp/tmp.Rw2waPrDT3/bad2.jsonl)
+{
+    "error": "jsonl_import_rejected",
+    "errors": [
+        {
+            "code": "order_code_taken",
+            "line": 1,
+            "message": "单号 'REL-2026-6001' 已属于库内发布单 ID 6001，本文件 ID 7777 不同，不能沿用，整批拒收"
+        }
+    ],
+    "message": "导入被拒收：1 处错误，整批未入库",
+    "ok": false
+}
+id_7777_rows=0
+
+======================================================================
+3c. 坏 JSON 行：错误必须标出行号
+[HTTP 422] POST /api/imports/jsonl  (/tmp/tmp.Rw2waPrDT3/bad3.jsonl)
+{
+    "error": "jsonl_import_rejected",
+    "errors": [
+        {
+            "code": "invalid_json",
+            "line": 2,
+            "message": "不是合法 JSON：Expecting property name enclosed in double quotes（第 1 行第 27 列）"
+        }
+    ],
+    "message": "导入被拒收：1 处错误，整批未入库",
+    "ok": false
+}
+
+======================================================================
+4. 导入与值班员补单交错（确定性并发钩子，需单 worker 多线程运行）
+导入持锁状态: {"armed":true,"lock_acquired":true,"ok":true,"released":false}
+-- 此时值班员补同 ID 不同单号，应被阻塞直到导入提交（给 8 秒上限观察）--
+curl: (28) Operation timed out after 8000 milliseconds with 0 bytes received
+
+补单请求 [HTTP 000]（超时说明仍在等锁）
+-- 放行导入事务 --
+导入请求 [HTTP 200]
+导入响应:
+{
+    "import": {
+        "created_order_ids": [
+            7201
+        ],
+        "events_created": 1,
+        "filename": "race.jsonl",
+        "lines_total": 2,
+        "operator": "duty-page",
+        "orders_created": 1,
+        "orders_reused": 0,
+        "reused_order_ids": []
+    },
+    "ok": true
+}
+{"detail":{"pg_error":"duplicate key value violates unique constraint \"release_orders_pkey\"\nDETAIL:  Key (id)=(7201) already exists."},"error":"duplicate_release_order","message":"发布单已存在（ID 或单号冲突）：REL-OPERATOR-7201","ok":false}
+
+锁释放后补单 [HTTP 409]
+7201 最终归属: REL-RACE-7201
+
+======================================================================
+5. 原上报入口与普通 SQL 仍即时拒收缺单事件
+-- HTTP 上报缺单 --
+{"detail":{"pg_error":"insert or update on table \"release_events\" violates foreign key constraint \"fk_release_events_release_order\"\nDETAIL:  Key (release_order_id)=(9999) is not present in table \"release_orders\"."},"error":"foreign_key_violation","message":"数据库外键拒收：找不到对应的发布单，事件未入库","ok":false}
+
+[HTTP 409]
+-- 普通 SQL 直写缺单（应被外键拒绝）--
+ERROR:  insert or update on table "release_events" violates foreign key constraint "fk_release_events_release_order"
+DETAIL:  Key (release_order_id)=(9999) is not present in table "release_orders".
+
+======================================================================
+6. 最终库内状态
+orders=6
+events=14
+jsonl_import_events=6
+raw_sql_leak=0
+走查完成。
